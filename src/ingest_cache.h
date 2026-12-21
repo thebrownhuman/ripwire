@@ -431,7 +431,11 @@ constexpr std::uint32_t kCacheVersion = 65;           // 65: noise tiers — the
                                                       //    (Py `pkg.mod`, TS `./x`, Rust `crate::a::b`/`mod:x`) —
                                                       //    a target FORMAT change → old caches must be rejected.
                                                       // 4: Include gained a `bool isAngle` (quote/angle) field
-constexpr std::uint32_t kParserVer    = 438;          // bump on any grammar/.scm/extraction change
+constexpr std::uint32_t kParserVer    = 452;          // bump on any grammar/.scm/extraction change
+                                                      // 452 = 2026-12-21, #873 Swift, @thebrownhuman (PLACEHOLDER above main's 438 and the 440-449 the 0.7.3
+                                                      //   train holds; the landing renumbers; rich file tag 453): the QD-TANGLE steering walk reads Swift
+                                                      //   (langfacts.h SteerDecl::Swift), so a Swift function's steer= moves (test/steerswiftcheck.sh).
+                                                      //   kCacheVersion unchanged (65). Caches written by 438 hold no Swift steer.
                                                       // 438 = 2026-12-19, #1072 quality-context-1219 merging #1071 (rich file tag 439): BOTH sides had taken 436 for different
                                                       //   extraction changes (lane3's clone key below, and #1031's doc reading from main), so the merge takes one number above both.
                                                       // 436 = 2026-12-18, lane3 quality-b (the lane's 410, renumbered above main's 434 Zig at the quality-context-1219 landing; rich file tag 437): the

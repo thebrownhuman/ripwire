@@ -3,6 +3,7 @@
 
 STAGE: v1 (the tagged release), wip then c2 (two commits of a side branch merged --no-ff after it), wt (the working tree the gate
 judges). lua: the four steer shapes below in Lua, alone (steerluacheck.sh, #873). kotlin: the same in Kotlin (steerkotlincheck.sh).
+swift: the same in Swift (steerswiftcheck.sh).
 Each function lives in its own file so a row's p= names it alone. Shapes (C++):
   tangled   — new in wt: a depth-6 region, a steering flag set inside it and read 60 statements later (a row).
   sequential — new in wt: 150 flat statements (score 0, no row).
@@ -334,6 +335,105 @@ def write_kotlin(d):
     write(d, "steerargread.kt", kt_steerafter("steerargread", "    if (accept(seen)) {\n        total += 1\n    }\n"))
 
 
+
+# The steer shapes in Swift (#873, steerswiftcheck.sh): the same bodies, `var` for the declarations and `xs[i]` for the index.
+def sw_fn(sig, decls, loop, gap, test):
+    return steer_body(f"func {sig} -> Int {{\n    var total = 0\n{decls}", loop, gap, test, "    return total\n}\n")
+
+
+SW_LOOP = "    for x in xs {\n        if x == 3 {\n            seen = true\n        }\n    }\n"
+SW_TEST = "    if seen {\n        total += 1\n    }\n"
+
+
+def sw_steer(name, gap):
+    return sw_fn(f"{name}(xs: [Int])", "    var seen = false\n", SW_LOOP, gap, SW_TEST)
+
+
+def sw_steerlet():
+    # steerfar with the flag a `let` the loop never writes: a let cannot be rewritten, so it never steers
+    return sw_steer("steerlet", 12).replace("    var seen = false\n", "    let seen = false\n").replace("            seen = true\n", "            total += 1\n")
+
+
+def sw_steercomment():
+    # steerfar's flag tested 4 statements after its loop, with 12 comment lines and a statement label between: neither is a step
+    comments = "".join(f"    // note {k}\n" if k % 2 == 0 else f"    /* note {k} */\n" for k in range(12))
+    return sw_fn("steercomment(xs: [Int])", "    var seen = false\n", SW_LOOP, 4,
+                 comments + "    checked: if seen {\n        total += 1\n    }\n")
+
+
+def sw_steercursor():
+    return sw_fn("steercursor(xs: [Int], limit: Int)", "    var pos = 0\n",
+                 "    for x in xs {\n        if x == 3 {\n            pos += 2\n        }\n    }\n", 12,
+                 "    if pos < limit {\n        total += 1\n    }\n    if xs[pos] == 3 {\n        total += 1\n    }\n")
+
+
+SW_SCOPE_DO = ("    do {\n        var a = 0\n        for x in xs {\n            if x == 3 {\n                a += 1\n"
+               "            }\n        }\n")
+SW_SCOPE_TEST = "    if a == 5 {\n        total += 1\n    }\n"
+
+
+def sw_steerscope():
+    return sw_fn("steerscope(xs: [Int])", "", SW_SCOPE_DO + "        total += a\n    }\n", 12,
+                 "    for a in 0...10 {\n        if a == 5 {\n            break\n        }\n        total += a\n    }\n")
+
+
+def sw_steerscopein():
+    # the same read inside the `do { … }`, before it closes: in scope, so it steers
+    return sw_fn("steerscopein(xs: [Int])", "", SW_SCOPE_DO, 12, SW_SCOPE_TEST + "    }\n")
+
+
+def sw_steerinner(name, opener):
+    # steerfar's rewritten flag, then `opener` opens a scope holding the 12 statements and the test (it may name a new `seen`)
+    return sw_fn(f"{name}(xs: [Int])", "    var seen = false\n", SW_LOOP + opener, 12, SW_TEST + "    }\n")
+
+
+def sw_steerafter(name, test, gap=12):
+    # steerfar's rewritten flag, then `gap` statements, then `test`
+    return sw_fn(f"{name}(xs: [Int])", "    var seen = false\n", SW_LOOP, gap, test)
+
+
+def sw_steermember():
+    # a never-written outer `let seen`, then a local class whose own `seen` member its init rewrites, 12 statements, the test
+    return sw_fn("steermember(xs: [Int])", "    let seen = xs.isEmpty\n",
+                 "    class Holder {\n        var seen = false\n        init() {\n            seen = true\n        }\n    }\n", 12,
+                 SW_TEST)
+
+
+def sw_steerguardlet():
+    # steerfar's rewritten flag, then `guard let seen = …`: the binding hides the outer flag for the rest of the block
+    return sw_fn("steerguardlet(xs: [Int])", "    var seen = false\n",
+                 SW_LOOP + "    guard let seen = xs.first.map({ $0 > 3 }) else {\n        return 0\n    }\n", 12, SW_TEST)
+
+
+def write_swift(d):
+    # the Swift steer shapes (steerswiftcheck.sh)
+    write(d, "steerfar.swift", sw_steer("steerfar", 12))
+    write(d, "steernear.swift", sw_steer("steernear", 0))
+    write(d, "steerlet.swift", sw_steerlet())
+    write(d, "steercursor.swift", sw_steercursor())
+    write(d, "steercomment.swift", sw_steercomment())
+    write(d, "steerscope.swift", sw_steerscope())
+    write(d, "steerscopein.swift", sw_steerscopein())
+    write(d, "steerdestructure.swift", sw_steerinner("steerdestructure", "    do {\n        let (seen, n) = (xs.count > 3, xs.count)\n"))
+    write(d, "steerforpair.swift", sw_steerinner("steerforpair", "    for (seen, n) in xs.map({ ($0 == 3, $0) }) {\n"))
+    write(d, "steernested.swift", sw_steerinner("steernested", "    do {\n"))
+    write(d, "steermember.swift", sw_steermember())
+    write(d, "steerclosureparam.swift", sw_steerinner("steerclosureparam", "    [false].forEach { seen in\n"))
+    write(d, "steerclosureitem.swift", sw_steerinner("steerclosureitem", "    [false].forEach { item in\n"))
+    write(d, "steercatch.swift", sw_steerinner("steercatch", "    do {\n        total += 1\n    } catch let seen {\n"))
+    write(d, "steeriflet.swift", sw_steerinner("steeriflet", "    if let seen = xs.first.map({ $0 > 3 }) {\n"))
+    write(d, "steerifletother.swift", sw_steerinner("steerifletother", "    if let other = xs.first {\n        total += other\n"))
+    write(d, "steerguardlet.swift", sw_steerguardlet())
+    write(d, "steerguard.swift", sw_steerafter("steerguard", "    guard seen else {\n        return 0\n    }\n"))
+    write(d, "steerguardnear.swift", sw_steerafter("steerguardnear", "    guard seen else {\n        return 0\n    }\n", 0))
+    write(d, "steerrepeat.swift", sw_steerafter("steerrepeat", "    repeat {\n        seen = false\n    } while seen\n"))
+    write(d, "steerrepeatfar.swift", sw_steerafter("steerrepeatfar", "    repeat {\n        total += 1\n    } while seen\n"))
+    write(d, "steerlabelarg.swift", sw_steerafter("steerlabelarg", "    if accept(seen: false) {\n        total += 1\n    }\n"))
+    write(d, "steerargread.swift", sw_steerafter("steerargread", "    if accept(seen) {\n        total += 1\n    }\n"))
+    write(d, "steermulticond.swift", sw_steerafter("steermulticond", "    if total > 0, seen {\n        total += 1\n    }\n"))
+    write(d, "steerswitch.swift", sw_steerafter("steerswitch", "    switch seen {\n    case true:\n        total += 1\n    default:\n        break\n    }\n"))
+
+
 def main():
     stage, d = sys.argv[1], sys.argv[2]
     os.makedirs(os.path.join(d, "src"), exist_ok=True)
@@ -347,6 +447,9 @@ def main():
         return
     if stage == "kotlin":
         write_kotlin(d)
+        return
+    if stage == "swift":
+        write_swift(d)
         return
     hdr = "#include <vector>\n"
     extra = {"v1": 0, "wip": -35, "c2": 3, "wt": 6}[stage]

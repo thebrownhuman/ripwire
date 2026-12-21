@@ -815,8 +815,9 @@ inline CcAccum::SteerSlot* steer_find( CcAccum& acc, std::string_view name, std:
 }
 
 // The end byte of the block a declaration lives in: the nearest enclosing block or for-loop (a for-head name lives in the loop).
-// Python scopes by function, so its slots never close. Kotlin's braces hold a `statements` list and no block node: the list is
-// the block (a `run { … }` lambda's local closes with it), and a local class or object's member closes with its class_body.
+// Python scopes by function, so its slots never close. Kotlin's and Swift's braces hold a `statements` list and no block node: the
+// list is the block (a `run { … }` lambda's or a Swift `do { … }`'s local closes with it), and a local class or object's member
+// closes with its class_body.
 inline std::uint32_t steer_scopeEndOf( TSNode n, Lang lang ) noexcept
 {
     const SteerDecl shape = langFacts( lang ).steerDecl;
@@ -827,7 +828,7 @@ inline std::uint32_t steer_scopeEndOf( TSNode n, Lang lang ) noexcept
     for( TSNode p = parentOf( n ); !ts_node_is_null( p ); p = parentOf( p ) )
     {
         const char* pt = ts_node_type( p );
-        if( tangleKindOf( pt ) == TangleKind::Block || std::strncmp( pt, "for", 3 ) == 0 || ( shape == SteerDecl::Kotlin && ( kindIs( pt, "statements" ) || kindIs( pt, "class_body" ) ) ) )
+        if( tangleKindOf( pt ) == TangleKind::Block || std::strncmp( pt, "for", 3 ) == 0 || ( ( shape == SteerDecl::Kotlin || shape == SteerDecl::Swift ) && ( kindIs( pt, "statements" ) || kindIs( pt, "class_body" ) ) ) )
         {
             return ts_node_end_byte( p );
         }
@@ -835,7 +836,7 @@ inline std::uint32_t steer_scopeEndOf( TSNode n, Lang lang ) noexcept
     return UINT32_MAX;
 }
 
-// A bare name's kinds: `identifier`, or Kotlin's `simple_identifier` (#873; no other steered grammar has that kind).
+// A bare name's kinds: `identifier`, or Kotlin's and Swift's `simple_identifier` (#873; no other steered grammar has that kind).
 inline constexpr std::string_view kSteerNameKinds[] = { "identifier", "simple_identifier" };
 
 inline void steer_declare( CcAccum& acc, TSNode nameNode, bool prim, std::string_view src, std::uint32_t scopeEnd = UINT32_MAX )
@@ -1073,6 +1074,123 @@ inline void steer_kotlinShadow( CcAccum& acc, TSNode n, Lang lang, std::string_v
     }
 }
 
+// Swift (#873). The first child of `n` the grammar files under `field` (a cursor: a comment can sit between any two children).
+inline TSNode steer_swiftField( TSNode n, const char* field )   // NOT noexcept: the cursor allocates
+{
+    TSNode found = TSNode{};
+    if( ts_node_is_null( n ) )
+    {
+        return found;
+    }
+    ChildCursor cursor( n );
+    forEachChild( n, cursor.cur, [ & ]( TSNode c ) {
+        const char* f = ts_tree_cursor_current_field_name( &cursor.cur );
+        if( f != nullptr && std::strcmp( f, field ) == 0 ) { found = c; return false; }
+        return true;
+    } );
+    return found;
+}
+// Each name a Swift pattern binds: `seen`, or each name of a tuple `(seen, n)`, whose parts are nested patterns.
+template< class Fn >
+inline void steer_swiftPatternNames( TSNode pattern, const Fn& fn, std::uint32_t depth = 0 )
+{
+    if( ts_node_is_null( pattern ) || depth > 8 )
+    {
+        return;
+    }
+    if( kindIs( ts_node_type( pattern ), "simple_identifier" ) )
+    {
+        fn( pattern );
+        return;
+    }
+    if( !kindIs( ts_node_type( pattern ), "pattern" ) )
+    {
+        return;
+    }
+    ChildCursor cursor( pattern );
+    forEachChild( pattern, cursor.cur, [ & ]( TSNode c ) {
+        if( ts_node_is_named( c ) ) { steer_swiftPatternNames( c, fn, depth + 1 ); }
+        return true;
+    } );
+}
+// A pattern that binds one bare name (`seen`, not `(a, b)`): that name, else null.
+inline TSNode steer_swiftSingleName( TSNode pattern ) noexcept
+{
+    if( ts_node_is_null( pattern ) || !kindIs( ts_node_type( pattern ), "pattern" ) || ts_node_named_child_count( pattern ) != 1u )
+    {
+        return TSNode{};
+    }
+    const TSNode only = ts_node_named_child( pattern, 0 );
+    return kindIs( ts_node_type( only ), "simple_identifier" ) ? only : TSNode{};
+}
+// Names that only hide an outer local until `scopeEnd`: a for head's, a closure parameter, a catch, if-let or guard-let binding.
+inline void steer_swiftShadow( CcAccum& acc, TSNode pattern, std::string_view src, std::uint32_t scopeEnd )
+{
+    steer_swiftPatternNames( pattern, [ & ]( TSNode name ) { steer_declare( acc, name, false, src, scopeEnd ); } );
+}
+// `var seen = false`, `var n: Int = 0`, `var a = 0, b = 1`. Each `name:` pattern takes the type_annotation and the `value:` that
+// follow it. Only a `var` can be rewritten, so a `let` only shadows, and so does every name of a tuple `let (a, b) = …`.
+inline constexpr std::string_view kSteerSwiftPrimitiveTypes[] = { "Int",    "Int8",   "Int16", "Int32",     "Int64", "UInt",  "UInt8",
+                                                                  "UInt16", "UInt32", "UInt64", "Bool", "Character", "Float", "Double", "String" };
+inline void steer_swiftDeclaration( CcAccum& acc, TSNode n, Lang lang, std::string_view src )
+{
+    const TSNode        binding  = firstChildOfType( n, "value_binding_pattern" );
+    const bool          isVar    = !ts_node_is_null( binding ) && nodeTextOf( binding, src ) == "var";
+    const std::uint32_t scopeEnd = steer_scopeEndOf( n, lang );
+    TSNode name = TSNode{}, type = TSNode{}, value = TSNode{};
+    const auto flush = [ & ]() {
+        const TSNode single = steer_swiftSingleName( name );
+        if( ts_node_is_null( single ) )
+        {
+            steer_swiftShadow( acc, name, src, scopeEnd );
+        }
+        else
+        {
+            const bool prim = isVar && ( ( !ts_node_is_null( type ) && std::ranges::contains( kSteerSwiftPrimitiveTypes, nodeTextOf( type, src ) ) )
+                                         || ( !ts_node_is_null( value ) && tangleKindOf( ts_node_type( value ) ) == TangleKind::PrimLiteral ) );
+            steer_declare( acc, single, prim, src, scopeEnd );
+        }
+        name = type = value = TSNode{};
+    };
+    ChildCursor cursor( n );
+    forEachChild( n, cursor.cur, [ & ]( TSNode c ) {
+        const char* f = ts_tree_cursor_current_field_name( &cursor.cur );
+        if( f != nullptr && kindIs( f, "name" ) )
+        {
+            if( !ts_node_is_null( name ) ) { flush(); }
+            name = c;
+        }
+        else if( f != nullptr && kindIs( f, "value" ) )
+        {
+            value = c;
+        }
+        else if( kindIs( ts_node_type( c ), "type_annotation" ) )
+        {
+            type = fieldChild( c, NodeField::Name );   // `: Int` is a user_type; `: Int?` an optional_type, never primitive
+        }
+        return true;
+    } );
+    if( !ts_node_is_null( name ) )
+    {
+        flush();
+    }
+}
+// A closure's parameters (`{ seen in … }`): each lambda_parameter's name lives in the closure.
+inline void steer_swiftClosureParams( CcAccum& acc, TSNode closure, std::string_view src )
+{
+    const TSNode type   = firstChildOfType( closure, "lambda_function_type" );
+    const TSNode params = ts_node_is_null( type ) ? TSNode{} : firstChildOfType( type, "lambda_function_type_parameters" );
+    if( ts_node_is_null( params ) )
+    {
+        return;
+    }
+    ChildCursor cursor( params );
+    forEachChild( params, cursor.cur, [ & ]( TSNode c ) {
+        if( kindIs( ts_node_type( c ), "lambda_parameter" ) ) { steer_declare( acc, fieldChild( c, NodeField::Name ), false, src, ts_node_end_byte( closure ) ); }
+        return true;
+    } );
+}
+
 // The declaration shapes, per grammar. True when `n` was a declaration (its children are still walked: an initializer can write).
 // A Go `var` spec whose declaration (through a grouped `var ( … )` list) starts a top-level block: the spec itself starts after `var`.
 inline bool steer_goVarTop( const CcAccum& acc, TSNode spec ) noexcept
@@ -1173,6 +1291,26 @@ inline bool steer_noteDeclaration( CcAccum& acc, TSNode n, const char* t, Lang l
     if( shape == SteerDecl::Kotlin && kindIs( t, "catch_block" ) )   // `catch (e: E) { … }`: the parameter hides an outer local in the block
     {
         steer_declare( acc, firstChildOfType( n, "simple_identifier" ), false, src, ts_node_end_byte( n ) );
+        return true;
+    }
+    if( shape == SteerDecl::Swift && kindIs( t, "property_declaration" ) )
+    {
+        steer_swiftDeclaration( acc, n, lang, src );
+        return true;
+    }
+    if( shape == SteerDecl::Swift && kindIs( t, "for_statement" ) )   // `for (a, b) in …`: the item's names live in the loop
+    {
+        steer_swiftShadow( acc, steer_swiftField( n, "item" ), src, ts_node_end_byte( n ) );
+        return true;
+    }
+    if( shape == SteerDecl::Swift && kindIs( t, "catch_block" ) )   // `catch let e { … }`: the binding hides an outer local in the block
+    {
+        steer_swiftShadow( acc, steer_swiftField( n, "error" ), src, ts_node_end_byte( n ) );
+        return true;
+    }
+    if( shape == SteerDecl::Swift && kindIs( t, "lambda_literal" ) )
+    {
+        steer_swiftClosureParams( acc, n, src );
         return true;
     }
     return false;
@@ -1482,15 +1620,57 @@ inline void steer_readCondition( CcAccum& acc, TSNode cond, std::string_view src
 // Kotlin wraps no statement in a `_statement` node (an assignment or a call stands bare in its list), and its declaration's own
 // variable_declaration is no second step: a statement is a member of a `statements` list, or the one statement of a braceless
 // body (`if (a) n = 3`) (#873). A comment (an extra) and a jump label (`outer@`) stand in that list too, and are no step: the
-// caller passes a null parent for an extra.
+// caller passes a null parent for an extra. Swift's statement list reads the same, and its label is a `statement_label`.
 inline bool steer_isKotlinStatement( TSNode p, const char* t ) noexcept
 {
-    if( ts_node_is_null( p ) || kindIs( t, "label" ) )
+    if( ts_node_is_null( p ) || kindIs( t, "label" ) || kindIs( t, "statement_label" ) )
     {
         return false;
     }
     const char* pt = ts_node_type( p );
     return kindIs( pt, "statements" ) || ( kindIs( pt, "control_structure_body" ) && !kindIs( t, "statements" ) );
+}
+// Swift's reads the walk's branch frames do not make (#873). An `if` and a `guard` hold a list of conditions (`if a, let x = y, b`),
+// each under the `condition` field: every one is read, then each `bound_identifier` hides an outer local, in the if's body or, after
+// a guard, to the end of the guard's block (the walk's own first-condition read of an `if` finds every slot it could count already
+// counted: a slot steers once). A `guard` opens no frame, so its conditions are read only here. A switch reads its `expr:` subject,
+// and `repeat { … } while c` reads `c` after its body, like Kotlin's do-while.
+inline void steer_swiftNode( CcAccum& acc, TSNode n, const char* t, TSNode p, Lang lang, std::string_view src )
+{
+    const bool isIf = kindIs( t, "if_statement" );
+    if( isIf || kindIs( t, "guard_statement" ) )
+    {
+        const std::uint32_t scopeEnd = isIf ? ts_node_end_byte( n ) : steer_scopeEndOf( n, lang );
+        for( const bool reads : { true, false } )   // every read first, then the bindings: `if let a = a` reads the outer `a`
+        {
+            if( reads && !acc.anyRewritten )
+            {
+                continue;
+            }
+            ChildCursor cursor( n );
+            forEachChild( n, cursor.cur, [ & ]( TSNode c ) {
+                const char* f = ts_tree_cursor_current_field_name( &cursor.cur );
+                if( f == nullptr ) { return true; }
+                if( reads && kindIs( f, "condition" ) ) { steer_readCondition( acc, c, src ); }
+                if( !reads && kindIs( f, "bound_identifier" ) ) { steer_declare( acc, c, false, src, scopeEnd ); }
+                return true;
+            } );
+        }
+        return;
+    }
+    if( kindIs( t, "switch_statement" ) && acc.anyRewritten )
+    {
+        const TSNode subject = steer_swiftField( n, "expr" );
+        if( !ts_node_is_null( subject ) )
+        {
+            steer_readCondition( acc, subject, src );
+        }
+        return;
+    }
+    if( acc.anyRewritten && !ts_node_is_null( p ) && kindIs( ts_node_type( p ), "repeat_while_statement" ) && !kindIs( t, "statements" ) )
+    {
+        steer_readCondition( acc, n, src );
+    }
 }
 // Per named node, before the walk dispatches on it: the statement clock, then a declaration or a write (steering walks only).
 inline void steer_noteNode( CcAccum& acc, TSNode n, const char* t, Lang lang, std::string_view src )
@@ -1499,11 +1679,12 @@ inline void steer_noteNode( CcAccum& acc, TSNode n, const char* t, Lang lang, st
     {
         return;
     }
-    // ts_node_parent descends from the root, scanning each ancestor's children: only Kotlin asks, and never for an extra, so a
-    // node 16000 comments wide stays linear (childwalkscalecheck B35)
-    const bool   kotlin = langFacts( lang ).steerDecl == SteerDecl::Kotlin;
-    const TSNode p      = kotlin && !ts_node_is_extra( n ) ? parentOf( n ) : TSNode{};
-    if( kotlin ? steer_isKotlinStatement( p, t ) : steer_isStatement( t ) && !steer_isDeclarationsAssignment( n, t ) )
+    // ts_node_parent descends from the root, scanning each ancestor's children: only Kotlin and Swift ask, and never for an extra,
+    // so a node 16000 comments wide stays linear (childwalkscalecheck B35)
+    const SteerDecl shape  = langFacts( lang ).steerDecl;
+    const bool      listed = shape == SteerDecl::Kotlin || shape == SteerDecl::Swift;
+    const TSNode    p      = listed && !ts_node_is_extra( n ) ? parentOf( n ) : TSNode{};
+    if( listed ? steer_isKotlinStatement( p, t ) : steer_isStatement( t ) && !steer_isDeclarationsAssignment( n, t ) )
     {
         ++acc.stmt;
     }
@@ -1526,6 +1707,10 @@ inline void steer_noteNode( CcAccum& acc, TSNode n, const char* t, Lang lang, st
     if( acc.anyRewritten && !ts_node_is_null( p ) && kindIs( ts_node_type( p ), "do_while_statement" ) && !kindIs( t, "control_structure_body" ) )
     {
         steer_readCondition( acc, n, src );
+    }
+    if( shape == SteerDecl::Swift )
+    {
+        steer_swiftNode( acc, n, t, p, lang, src );
     }
 }
 
@@ -1599,6 +1784,17 @@ inline void steer_noteCondition( CcAccum& acc, TSNode branch, std::string_view s
         steer_readCondition( acc, cond, src );
     }
 }
+// A Swift subscript `xs[i]` is a call_expression whose value_arguments open with `[` (a call's open with `(`).
+inline bool steer_isSwiftSubscript( TSNode c, const char* t ) noexcept
+{
+    if( !kindIs( t, "call_expression" ) )
+    {
+        return false;
+    }
+    const TSNode suffix = firstChildOfType( c, "call_suffix" );
+    const TSNode args   = ts_node_is_null( suffix ) ? TSNode{} : firstChildOfType( suffix, "value_arguments" );
+    return !ts_node_is_null( args ) && ts_node_child_count( args ) > 0 && kindIs( ts_node_type( ts_node_child( args, 0 ) ), "[" );
+}
 inline void steer_readCondition( CcAccum& acc, TSNode cond, std::string_view src )
 {
     TSNode stack[ 64 ];
@@ -1649,6 +1845,10 @@ inline void steer_readCondition( CcAccum& acc, TSNode cond, std::string_view src
         {
             only = ts_node_named_child_count( c ) > 0 ? ts_node_named_child( c, 0 ) : TSNode{};   // Lua `t.f`, `t:m`, Kotlin `x.f`: the object
         }
+        else if( steer_isSwiftSubscript( c, t ) )
+        {
+            only = ts_node_named_child( c, 0 );   // Swift `xs[i]`: the container (the index is a position)
+        }
         else if( kindIs( t, "call_expression" ) || kindIs( t, "call" ) || kindIs( t, "method_invocation" ) || kindIs( t, "invocation_expression" )
                  || kindIs( t, "function_call" ) )
         {
@@ -1666,6 +1866,10 @@ inline void steer_readCondition( CcAccum& acc, TSNode cond, std::string_view src
         else if( kindIs( t, "value_argument" ) && !ts_node_is_null( firstChildOfType( c, "=" ) ) )
         {
             only = ts_node_named_child( c, ts_node_named_child_count( c ) - 1u );   // Kotlin `f(a = v)`: the label is no read, `v` is
+        }
+        else if( kindIs( t, "value_argument" ) && !ts_node_is_null( firstChildOfType( c, "value_argument_label" ) ) )
+        {
+            only = fieldChild( c, NodeField::Value );   // Swift `f(a: v)`: the label is no read, `v` is
         }
         if( !ts_node_is_null( only ) )
         {
