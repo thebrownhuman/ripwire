@@ -218,5 +218,61 @@ done
 [ "$N" = 0 ] && ok "Python base capture: a call, its receiver, a splat and a keyword value are no extends sites" \
     || no "Python base capture: $N extends sites from namedtuple/collections/bases/PMeta, want 0"
 
+# ── 10) #1055: TypeScript (.ts, .tsx, .d.ts) class bases read as @reference.base captures (LangFacts::basesAsCaptures turns
+# the captureBases walk off for TypeScript). A port with no intended output change: every row below is what main's walk gives
+# on test/chafix446/ts. An `extends` value that is an identifier or a member expression (tns.TNsBase) is a base, its type
+# arguments are not; each `implements` type is a base: a type_identifier, a generic_type (TGen<string>) and a
+# nested_type_identifier (tns.TNsIface). A call (TMixin(TBase)) names nothing. An abstract class, a `declare class` in a
+# .d.ts, a class in a namespace, a .tsx class and a comment between two `implements` types keep their edges. Two gaps main
+# has are pinned, not fixed: an anonymous class expression (`const TK = class extends TBase {}`) mints no edge, and an
+# interface's `extends` (TII) is not read.
+FIXT="$ROOT/test/chafix446/ts"
+trun(){ "$BIN" "$FIXT" --no-cache "$1" 2>/dev/null >"$2" || no "TS base capture: ripwire $1 exited non-zero"; }
+trun --lego=TBase "$TMP/tlego_base"
+D=$( directOf "$TMP/tlego_base" )
+[ "$D" = "TA TC TG TH TIn TX " ] && ok "TS base capture: TBase's direct implementors are plain, generic-extends, abstract, .d.ts, namespaced and .tsx" \
+    || no "TS base capture: TBase's direct implementors are [$D], want [TA TC TG TH TIn TX ]"
+trun --lego=TIface "$TMP/tlego_iface"
+D=$( directOf "$TMP/tlego_iface" )
+[ "$D" = "TC TF TX " ] && ok "TS base capture: TIface's implementors are TC, the commented TF and the .tsx TX; the interface TII stays unread" \
+    || no "TS base capture: TIface's direct implementors are [$D], want [TC TF TX ]"
+trun --lego=TGen "$TMP/tlego_gen"
+D=$( directOf "$TMP/tlego_gen" )
+[ "$D" = "TC TF " ] && ok "TS base capture: a generic implements type TGen<T> edges TC and TF" \
+    || no "TS base capture: TGen's direct implementors are [$D], want [TC TF ]"
+trun --lego=TNsBase "$TMP/tlego_nsbase"
+trun --lego=TNsIface "$TMP/tlego_nsiface"
+D="$( directOf "$TMP/tlego_nsbase" )|$( directOf "$TMP/tlego_nsiface" )"
+[ "$D" = "TB |TD " ] && ok "TS base capture: extends tns.TNsBase (member expression) and implements tns.TNsIface (nested type) are one base each" \
+    || no "TS base capture: TNsBase|TNsIface implementors are [$D], want [TB |TD ]"
+trun --uses=TBase "$TMP/tuses_base"
+D="$( extendsAt "$TMP/tuses_base" tshapes.ts )|$( extendsAt "$TMP/tuses_base" tdecl.d.ts )|$( extendsAt "$TMP/tuses_base" tview.tsx )"
+[ "$D" = "3 5 11 12 |2 |2 " ] && ok "TS base capture: one TBase extends site per class, none at TE's call or TK's anonymous class (lines 7 and 8)" \
+    || no "TS base capture: TBase extends sites are [$D], want [3 5 11 12 |2 |2 ]"
+trun --uses=TMixin "$TMP/tuses_mixin"
+trun --uses=tns "$TMP/tuses_tns"
+N=$(( $( grep -c 'role="extends"' "$TMP/tuses_mixin" || true ) + $( grep -c 'role="extends"' "$TMP/tuses_tns" || true ) ))
+[ "$N" = 0 ] && ok "TS base capture: a call and a member expression's object are no extends sites" \
+    || no "TS base capture: $N extends sites from TMixin/tns, want 0"
+
+# ── 11) #1055: JavaScript class bases read as @reference.base captures. The JavaScript grammar's class_heritage holds the
+# base expression itself (no extends_clause): an identifier or a member expression is a base, a call is not. A named class
+# expression (`class JNamed extends …`) is a definition and keeps its edge; an anonymous one (`const JK = class extends …`,
+# `export default class extends …`) mints none on main, pinned as it is.
+FIXJS="$ROOT/test/chafix446/js"
+jsrun(){ "$BIN" "$FIXJS" --no-cache "$1" 2>/dev/null >"$2" || no "JS base capture: ripwire $1 exited non-zero"; }
+jsrun --lego=JBase "$TMP/jslego_base"
+jsrun --lego=JNsBase "$TMP/jslego_nsbase"
+D="$( directOf "$TMP/jslego_base" )|$( directOf "$TMP/jslego_nsbase" )"
+[ "$D" = "JA JF |JB JNamed " ] && ok "JS base capture: JBase edges JA and the commented JF; jns.JNsBase edges JB and the named class expression JNamed" \
+    || no "JS base capture: JBase|JNsBase implementors are [$D], want [JA JF |JB JNamed ]"
+jsrun --uses=JBase "$TMP/jsuses_base"
+D=$( extendsAt "$TMP/jsuses_base" jshapes.js )
+[ "$D" = "3 7 " ] && ok "JS base capture: JBase extends sites at lines 3 and 7, none at the call or the anonymous classes" \
+    || no "JS base capture: JBase extends sites at lines [$D], want [3 7 ]"
+jsrun --uses=JMixin "$TMP/jsuses_mixin"
+N=$( grep -c 'role="extends"' "$TMP/jsuses_mixin" || true )
+[ "$N" = 0 ] && ok "JS base capture: JMixin(JBase) is no extends site" || no "JS base capture: $N JMixin extends sites, want 0"
+
 [ "$fail" = 0 ] && echo "ALL PASS" || echo "FAILURES ABOVE"
 exit $fail

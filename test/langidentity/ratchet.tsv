@@ -67,7 +67,9 @@
 #   captures now (queries/python/tags.scm). Measured with the lane binary by langidentitycheck.
 # 306 -> 305 (#1059, landed with #1060): the Python renamed-import pin's `r.lang == Lang::Python` gate in resolveworker.h became the
 #   LangFacts::renamedImport column. Measured with the landing binary by langidentitycheck (305).
-ceiling	305
+# 305 -> 304 (#1055): expressionBase's `lang != Lang::JavaScript && lang != Lang::TypeScript` test left with the walk;
+#   TypeScript and JavaScript bases are @reference.base captures now. Counted by langidentitycheck --ratchet-only.
+ceiling	304
 perlang	ingest_elixir.h
 perlang	elixir_resolve.h
 perlang	ingest_clojure.h

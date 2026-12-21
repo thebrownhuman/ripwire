@@ -431,7 +431,12 @@ constexpr std::uint32_t kCacheVersion = 65;           // 65: noise tiers — the
                                                       //    (Py `pkg.mod`, TS `./x`, Rust `crate::a::b`/`mod:x`) —
                                                       //    a target FORMAT change → old caches must be rejected.
                                                       // 4: Include gained a `bool isAngle` (quote/angle) field
-constexpr std::uint32_t kParserVer    = 438;          // bump on any grammar/.scm/extraction change
+constexpr std::uint32_t kParserVer    = 454;          // bump on any grammar/.scm/extraction change
+                                                      // 454 = 2026-12-21, #1055, @thebrownhuman (PLACEHOLDER above main's 438, the 440-449 the 0.7.3 train
+                                                      //   holds and #873 Swift's 452; the landing renumbers; rich file tag 455): TypeScript and JavaScript class
+                                                      //   bases are @reference.base captures (queries/{typescript,tsx,javascript}/tags.scm, LangFacts::basesAsCaptures on
+                                                      //   both rows); captureBases' class_heritage entry and expressionBase's JS/TS arm are gone. No output change
+                                                      //   intended. kCacheVersion unchanged (65).
                                                       // 438 = 2026-12-19, #1072 quality-context-1219 merging #1071 (rich file tag 439): BOTH sides had taken 436 for different
                                                       //   extraction changes (lane3's clone key below, and #1031's doc reading from main), so the merge takes one number above both.
                                                       // 436 = 2026-12-18, lane3 quality-b (the lane's 410, renumbered above main's 434 Zig at the quality-context-1219 landing; rich file tag 437): the

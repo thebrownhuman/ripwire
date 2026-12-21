@@ -34,6 +34,35 @@
 (abstract_class_declaration
   name: (type_identifier) @name) @definition.class
 
+; #1055 (TypeScript round of #446): class bases as @reference.base captures. LangFacts::basesAsCaptures turns the
+; captureBases walk off for TypeScript, so these patterns take what the walk took from class_heritage: the `extends`
+; value when it is an identifier or a member expression (`extends ns.Base` is one base, named by its last property; the
+; qualifier rides on the ref), never its type arguments and never a call (`extends Mixin(Base)` names nothing), and each
+; `implements` type: a type_identifier, a generic_type (the WHOLE node, as the walk passed it: finalSegment drops the
+; arguments) and a nested_type_identifier (`implements ns.I`). @reference.base sits on class_heritage, so its parent is
+; the class (emitBaseRef's `self`). Only a class_declaration or an abstract_class_declaration matches: an anonymous class
+; expression is no definition and the walk never read it, and an interface's extends_type_clause stays unread too (a
+; faithful port, not a silent fix).
+(class_declaration
+  (class_heritage
+    (extends_clause
+      value: [ (identifier) (member_expression) ] @name)) @reference.base)
+
+(class_declaration
+  (class_heritage
+    (implements_clause
+      [ (type_identifier) (generic_type) (nested_type_identifier) ] @name)) @reference.base)
+
+(abstract_class_declaration
+  (class_heritage
+    (extends_clause
+      value: [ (identifier) (member_expression) ] @name)) @reference.base)
+
+(abstract_class_declaration
+  (class_heritage
+    (implements_clause
+      [ (type_identifier) (generic_type) (nested_type_identifier) ] @name)) @reference.base)
+
 (interface_declaration
   name: (type_identifier) @name) @definition.interface
 

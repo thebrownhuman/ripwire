@@ -1045,45 +1045,31 @@ void captureMacroBodyCalls( TSNode defineNode, std::uint32_t fileId, Lang lang, 
 
 // lane lego-transitive fix 1: a base clause child that is an EXPRESSION, read whole — true when it was one (emitted or
 // deliberately not). The one-level descent captureBases does for a wrapper read each identifier INSIDE an expression as
-// a base of its own: JavaScript's `extends ns.Base` minted `ns`, `extends mixin( B )` minted `mixin`. Now a dotted base
-// is ONE base named by its last attribute (the qualifier rides on the ref for graph.h), and a call is a computed base
-// this tool cannot name. Python's bases used the same rules here; they are @reference.base captures now
-// (queries/python/tags.scm, #446 round 3), so the walk no longer sees a Python class.
-inline bool expressionBase( TSNode bn, const char* bt, std::uint32_t fileId, Lang lang, std::string_view src, std::vector<RawRef>& refs, TSNode classNode )
+// a base of its own: JavaScript's `extends ns.Base` minted `ns`, `extends mixin( B )` minted `mixin`. A dotted base is
+// ONE base named by its last attribute, and a call is a computed base this tool cannot name. Python, TypeScript and
+// JavaScript read their bases by those rules as @reference.base captures now (queries/<lang>/tags.scm, #446 round 3 and
+// #1055), so the walk no longer sees their classes and only Ruby's computed superclass is left here.
+inline bool expressionBase( Lang lang ) noexcept
 {
-    if( lang == Lang::Ruby )
-    {
-        return true;   // Ruby has no wrapper: anything but a constant in its `superclass` clause is computed (see captureBases)
-    }
-    if( lang != Lang::JavaScript && lang != Lang::TypeScript )
-    {
-        return false;
-    }
-    if( kindIs( bt, "member_expression" ) )
-    {
-        emitBaseRef( bn, fileId, lang, src, refs, classNode );
-        return true;
-    }
-    return kindIs( bt, "call_expression" );
+    return lang == Lang::Ruby;   // Ruby has no wrapper: anything but a constant in its `superclass` clause is computed (see captureBases)
 }
 
-// one child of a base-clause WRAPPER (extends_clause / implements_clause / type_list): a type node (and TS's
-// `implements ns.IFoo`, a nested_type_identifier) is a base; anything else is read as an expression base
+// one child of a base-clause WRAPPER (Java's type_list on the walk's old path, C#'s primary_constructor_base_type, Kotlin's
+// constructor_invocation): a type node is a base. TypeScript's `implements ns.IFoo` (a nested_type_identifier, a kind only the
+// TypeScript grammar has) is its @reference.base capture's now.
 inline void wrappedBase( TSNode wn, std::uint32_t fileId, Lang lang, std::string_view src, std::vector<RawRef>& refs, TSNode classNode )
 {
-    const char* wt = ts_node_type( wn );
-    if( isBaseTypeNode( wt ) || kindIs( wt, "nested_type_identifier" ) )
+    if( isBaseTypeNode( ts_node_type( wn ) ) )
     {
         emitBaseRef( wn, fileId, lang, src, refs, classNode );
-        return;
     }
-    expressionBase( wn, wt, fileId, lang, src, refs, classNode );
 }
 
 // Capture base classes for the inheritance/Lego view: walk a class node's base clause and emit an
 // inherit RawRef per base (derived → base). startByte sits inside the class header, so the enclosing
-// attribution assigns fromSymbol = the derived class. Explicit-syntax langs: C++/TS/JS/Java/Swift/
-// C#/PHP/Kotlin/Ruby. Ruby reuses the `superclass` clause name Java's extends clause already has, and
+// attribution assigns fromSymbol = the derived class. Explicit-syntax langs on this walk: Swift/C#/PHP/Kotlin/Ruby
+// (C++, Java, Python, TypeScript and JavaScript read @reference.base captures, LangFacts::basesAsCaptures; C++'s
+// captureSpecializationHeader still calls in). Ruby reuses the `superclass` clause name Java's extends clause already has, and
 // names its base with (constant)/(scope_resolution) — see isBaseTypeNodeIn. A Ruby MIXIN
 // (`include M` / `extend M` / `prepend M`) is a call in the class BODY, not a clause, so it is captured where
 // the call is read instead: the @reference.mixin capture (parser version 131; test/rubyreachcheck.sh). Lua is deliberately absent and it is a DISCLOSED non-goal, not an omission: Lua inheritance IS
@@ -1101,7 +1087,6 @@ inline void wrappedBase( TSNode wn, std::uint32_t fileId, Lang lang, std::string
 //               A trait acquired with `use SomeTrait;` INSIDE the class body is NOT an inheritance edge
 //               here — it is a use_declaration under declaration_list, a different shape (disclosed).
 //   WRAPPED — the clause holds a wrapper that in turn holds the type node(s):
-//               TS class_heritage → {extends_clause,implements_clause} → (type_)identifier
 //               Java super_interfaces → type_list → type_identifier
 //               C# base_list → primary_constructor_base_type → (its `type` field child) — a record's
 //               base with constructor args (`record Foo(int X) : Base(X)`)
@@ -1123,7 +1108,6 @@ void captureBases( TSNode classNode, std::uint32_t fileId, Lang lang, std::strin
     {
         const char* ct = ts_node_type( clause );
         const bool   isClause =    kindIs( ct, "base_class_clause" )     // C++    : public Base
-                                || kindIs( ct, "class_heritage" )        // TS/JS  extends / implements (wraps clauses)
                                 || kindIs( ct, "superclass" )            // Java   extends Base
                                 || kindIs( ct, "super_interfaces" )      // Java   implements I, J   (wraps type_list)
                                 || kindIs( ct, "inheritance_specifier" ) // Swift  : Protocol
@@ -1148,8 +1132,7 @@ void captureBases( TSNode classNode, std::uint32_t fileId, Lang lang, std::strin
             // Ruby has no wrapper: its `superclass` clause holds ONE expression, and anything but a constant is
             // COMPUTED (`class Dynamic < Struct.new( :a )`). Descending into that (call) lands on its receiver
             // `Struct` and minted an edge to it — the receiver is not the base (test/rubyinheritcheck.sh floor (a)).
-            // JavaScript's base EXPRESSIONS are read whole the same way (expressionBase).
-            if( expressionBase( bn, bt, fileId, lang, src, refs, classNode ) )
+            if( expressionBase( lang ) )
             {
                 return true;
             }

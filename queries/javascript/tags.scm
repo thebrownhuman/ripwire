@@ -26,6 +26,21 @@
 (class
   name: (identifier) @name) @definition.class
 
+; #1055 (JavaScript round of #446): class bases as @reference.base captures. LangFacts::basesAsCaptures turns the
+; captureBases walk off for JavaScript. This grammar's class_heritage holds the base EXPRESSION itself (no extends_clause):
+; an identifier or a member expression is a base (`extends ns.Base` is one base, named by its last property), a call
+; (`extends mixin(Base)`) names nothing. A named class expression (`class Foo extends Base`) is a definition and keeps its
+; base; an anonymous one is no definition and the walk never read it. @reference.base sits on class_heritage, so its
+; parent is the class (emitBaseRef's `self`).
+(class_declaration
+  (class_heritage
+    [ (identifier) (member_expression) ] @name) @reference.base)
+
+(class
+  name: (identifier)
+  (class_heritage
+    [ (identifier) (member_expression) ] @name) @reference.base)
+
 (method_definition
   name: (property_identifier) @name) @definition.method
 
